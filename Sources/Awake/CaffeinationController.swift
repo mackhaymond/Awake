@@ -120,7 +120,10 @@ final class CaffeinationController {
     @discardableResult
     static func terminate(pids: [pid_t]) -> Int {
         var killed = 0
-        for pid in pids where pid > 0 {
+        // The PIDs come from the last refresh (up to 5 s old). A caffeinate that
+        // has exited since leaves its PID free for reuse, so confirm it's still
+        // a caffeinate before signalling it.
+        for pid in pids where pid > 0 && ProcessAncestry.info(pid: pid)?.comm == "caffeinate" {
             if kill(pid, SIGTERM) == 0 { killed += 1 }
         }
         return killed
