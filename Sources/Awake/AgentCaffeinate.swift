@@ -157,36 +157,54 @@ enum AgentCaffeinate {
 
     // MARK: - Which app is being driven (activity.json enrichment)
 
-    private static var activityCache: (modified: Date, size: Int, names: [String])?
+    /// One session record from activity.json: when it last acted and the app
+    /// it drove (nil when neither the pid nor the bundle id names one).
+    private struct ActivityEntry {
+        let ts: TimeInterval
+        let name: String?
+    }
+
+    /// The parsed records, newest first, keyed by the file's mtime + size. Only
+    /// the parse is cached: freshness is judged against the clock on every call,
+    /// so a record ages out on time even when the file stops changing.
+    private static var activityCache: (modified: Date, size: Int, entries: [ActivityEntry])?
 
     /// Friendly names of the apps agents are currently driving, from the cua
     /// shim's `activity.json` (atomically replaced, so a plain read is safe).
     /// Empty when the file is missing, unparseable, or holds only stale records.
-    private static func drivenAppNames() -> [String] {
+    static func drivenAppNames(now: Date = Date()) -> [String] {
+        guard let entries = activityEntries() else { return [] }
+        let now = now.timeIntervalSince1970
+        var names: [String] = []
+        for entry in entries where now - entry.ts <= activityFreshness {
+            guard let name = entry.name, !names.contains(name) else { continue }
+            names.append(name)
+        }
+        return names
+    }
+
+    private static func activityEntries() -> [ActivityEntry]? {
         let fm = FileManager.default
         guard let attrs = try? fm.attributesOfItem(atPath: activityURL.path),
               let modified = attrs[.modificationDate] as? Date,
-              let size = attrs[.size] as? Int else { return [] }
-        if let c = activityCache, c.modified == modified, c.size == size { return c.names }
+              let size = attrs[.size] as? Int else { return nil }
+        if let c = activityCache, c.modified == modified, c.size == size { return c.entries }
 
-        var names: [String] = []
+        var entries: [ActivityEntry] = []
         if let data = try? Data(contentsOf: activityURL),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let sessions = root["sessions"] as? [String: Any] {
-            let now = Date().timeIntervalSince1970
-            let fresh = sessions.values
+            entries = sessions.values
                 .compactMap { $0 as? [String: Any] }
-                .filter { now - (($0["ts"] as? Double) ?? 0) <= activityFreshness }
-                .sorted { (($0["ts"] as? Double) ?? 0) > (($1["ts"] as? Double) ?? 0) }
-            for entry in fresh {
-                guard let name = appName(pid: entry["pid"] as? Int,
-                                         bundleID: entry["bundle_id"] as? String),
-                      !names.contains(name) else { continue }
-                names.append(name)
-            }
+                .map { entry in
+                    ActivityEntry(ts: (entry["ts"] as? Double) ?? 0,
+                                  name: appName(pid: entry["pid"] as? Int,
+                                                bundleID: entry["bundle_id"] as? String))
+                }
+                .sorted { $0.ts > $1.ts }
         }
-        activityCache = (modified, size, names)
-        return names
+        activityCache = (modified, size, entries)
+        return entries
     }
 
     /// Friendly name for a driven app: the live process first (cheapest and most

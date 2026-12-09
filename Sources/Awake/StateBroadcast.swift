@@ -95,15 +95,19 @@ enum StateBroadcast {
         }
 
         /// The menu's rows, in its order (bucket order, then the bucket's sort).
-        static func from(_ buckets: [Bucket: [AssertionRow]]) -> [Holder] {
-            Bucket.allCases.sorted { $0.sortOrder < $1.sortOrder }
+        /// `elapsed`: seconds since the rows were read, taken off each
+        /// `secsLeft` so a reply built from an older refresh still counts down
+        /// from now (refreshes can be up to the 60 s backstop apart).
+        static func from(_ buckets: [Bucket: [AssertionRow]], elapsed: TimeInterval = 0) -> [Holder] {
+            let aged = max(0, Int(elapsed.rounded(.down)))
+            return Bucket.allCases.sorted { $0.sortOrder < $1.sortOrder }
                 .filter { $0 != .thisApp }
                 .flatMap { buckets[$0] ?? [] }
                 .map { row in
                     Holder(bucket: row.bucket.rawValue.lowercased(),
                            title: row.title,
                            reason: row.reason,
-                           secsLeft: row.timeoutSecsLeft.flatMap { $0 > 0 ? $0 : nil },
+                           secsLeft: row.timeoutSecsLeft.flatMap { $0 - aged > 0 ? $0 - aged : nil },
                            bundleID: row.bundleID,
                            count: row.sessionCount,
                            kind: kind(of: row))

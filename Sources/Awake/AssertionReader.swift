@@ -1,6 +1,7 @@
 import Foundation
 import IOKit
 import IOKit.pwr_mgt
+import notify
 
 enum AssertionSource: Sendable {
     case ioKit
@@ -287,13 +288,100 @@ enum AssertionReader {
 
     /// Seconds from a "Timeout will fire in N secs (Action=...)" line via an
     /// explicit capture, so 0 stays distinguishable from "no match" (nil).
+    private static let timeoutRegex = try? NSRegularExpression(pattern: #"fire in (\d+) secs"#)
+
     private static func timeoutSecs(in line: String) -> Int? {
-        guard let regex = try? NSRegularExpression(pattern: #"fire in (\d+) secs"#) else {
-            return nil
-        }
+        guard let regex = timeoutRegex else { return nil }
         let range = NSRange(line.startIndex..<line.endIndex, in: line)
         guard let m = regex.firstMatch(in: line, range: range),
               let r = Range(m.range(at: 1), in: line) else { return nil }
         return Int(line[r])
+    }
+}
+
+// MARK: - Change notifications
+
+/// Calls `onChange` on the main queue shortly after powerd's set of assertions
+/// changes, so the holder list can follow it without polling powerd.
+///
+/// powerd posts `com.apple.system.powermanagement.assertions.anychange`
+/// (notify(3)) on every assertion create, release, timeout and update, but
+/// only while some process has asked for it through `IOPMAssertionNotify`
+/// (exported by IOKit, private header; `pmset -g assertionslog` uses it).
+/// Measured on macOS 26: with no registration it never fires; once registered
+/// it fires within milliseconds of a `caffeinate` starting or ending. powerd
+/// drops the registration by itself when the registering process exits. The
+/// aggregate `…assertions` name fires only when a TYPE's system-wide level
+/// flips, so it misses a second PreventUserIdleSystemSleep holder (a
+/// `caffeinate -i` while the display is on) and isn't enough on its own.
+///
+/// anychange also fires on every user-activity tickle: 1–30 times a second
+/// while the keyboard or mouse is in use. So a burst is handled once
+/// (`delay` after its first post), then delivery is suspended for `quiet`:
+/// powerd's posts in that window collapse into one, delivered on resume.
+/// Under constant churn that's one refresh per `delay + quiet`, no more often
+/// than the old fixed poll; with nothing changing it's none at all.
+@MainActor
+final class AssertionChangeWatcher {
+    static let notifyName = "com.apple.system.powermanagement.assertions.anychange"
+
+    private var token: Int32 = NOTIFY_TOKEN_INVALID
+    private let delay: TimeInterval
+    private let quiet: TimeInterval
+    private let onChange: () -> Void
+    /// Bumped by stop(), so a pending callback or resume from before it is dropped.
+    private var generation = 0
+
+    /// nil when powerd can't be asked to post (the private call is missing or
+    /// refused) or notify(3) registration fails: the caller then polls.
+    init?(delay: TimeInterval = 0.25, quiet: TimeInterval = 5, onChange: @escaping () -> Void) {
+        self.delay = delay
+        self.quiet = quiet
+        self.onChange = onChange
+        guard Self.requestPosts(true) else { return nil }
+        let status = notify_register_dispatch(Self.notifyName, &token, .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.posted() }
+        }
+        guard status == NOTIFY_STATUS_OK else {
+            _ = Self.requestPosts(false)
+            return nil
+        }
+    }
+
+    func stop() {
+        guard token != NOTIFY_TOKEN_INVALID else { return }
+        generation += 1
+        notify_cancel(token)
+        token = NOTIFY_TOKEN_INVALID
+        _ = Self.requestPosts(false)
+    }
+
+    private func posted() {
+        guard token != NOTIFY_TOKEN_INVALID else { return }
+        notify_suspend(token)
+        let current = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == current else { return }
+                self.onChange()
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.quiet) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.generation == current else { return }
+                        notify_resume(self.token)
+                    }
+                }
+            }
+        }
+    }
+
+    /// `IOPMAssertionNotify(name, kIOPMNotifyRegister / kIOPMNotifyDeRegister)`,
+    /// looked up at run time so a future IOKit without it falls back to polling.
+    private static func requestPosts(_ on: Bool) -> Bool {
+        typealias Fn = @convention(c) (UnsafePointer<CChar>, Int32) -> IOReturn
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "IOPMAssertionNotify") else {
+            return false
+        }
+        let fn = unsafeBitCast(sym, to: Fn.self)
+        return notifyName.withCString { fn($0, on ? 1 : 2) } == kIOReturnSuccess
     }
 }

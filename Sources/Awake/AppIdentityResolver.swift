@@ -246,14 +246,14 @@ enum AppIdentityResolver {
         return nil
     }
 
+    /// General reverse-DNS bundle id (>= 3 dot-separated components), not just
+    /// com.* — also matches org./net./io./dev./us./company. etc. Underscores
+    /// are permitted because some bundle ids use them. Compiled once.
+    private static let bundleIDRegex = try? NSRegularExpression(
+        pattern: #"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+){2,}"#)
+
     static func bundleID(inNameToken token: String) -> String? {
-        // General reverse-DNS bundle id (>= 3 dot-separated components), not just
-        // com.* — also matches org./net./io./dev./us./company. etc. Underscores
-        // are permitted because some bundle ids use them.
-        let pattern = #"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+){2,}"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return nil
-        }
+        guard let regex = bundleIDRegex else { return nil }
         let range = NSRange(token.startIndex..<token.endIndex, in: token)
         guard let m = regex.firstMatch(in: token, range: range),
               let r = Range(m.range, in: token) else { return nil }

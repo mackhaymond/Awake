@@ -57,6 +57,11 @@ struct MenuContentView: View {
         }
         .padding(12)
         .frame(width: 300)
+        // The model ticks at 1 Hz only while this window is on screen.
+        .background(MenuVisibilityReporter { visible, probe in
+            model.setMenuOpen(visible, probe: probe)
+        })
+        .onDisappear { model.setMenuOpen(false) }
         .task {
             model.onLaunch()
         }
@@ -151,16 +156,21 @@ struct MenuContentView: View {
     /// second "Stop" verb colliding with the kill button.
     @ViewBuilder
     private var countdown: some View {
-        if let rem = model.remaining {
+        if model.isActive, let end = model.endDate {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Label(hms(rem), systemImage: "timer")
-                        .monospacedDigit()
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Time remaining: \(hms(rem))")
+                    // Drawn from the absolute end each second while the menu is
+                    // on screen; the model keeps no ticking copy of the time left.
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let rem = max(0, end.timeIntervalSince(context.date))
+                        Label(hms(rem), systemImage: "timer")
+                            .monospacedDigit()
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Time remaining: \(hms(rem))")
+                    }
                     Button("+15 min") {
-                        model.activateCustom(seconds: Int(rem) + 900)
+                        model.extendHold(by: 900)   // from the time left now
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -172,11 +182,9 @@ struct MenuContentView: View {
                         .controlSize(.small)
                         .accessibilityLabel("Stop keeping your Mac awake")
                 }
-                if let end = model.endDate {
-                    Text("Until \(end.formatted(.dateTime.hour().minute()))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Until \(end.formatted(.dateTime.hour().minute()))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         } else if model.isActive {
             // Indefinite hold: no countdown, but it still needs an inline Stop and
@@ -536,6 +544,82 @@ struct MenuContentView: View {
             return String(format: "%d:%02d:%02d", h, m, s)
         }
         return String(format: "%d:%02d", m, s)
+    }
+}
+
+// MARK: - Menu window visibility
+
+/// Reports whether the menu's window is on screen: the MenuBarExtra(.window)
+/// panel is ordered in and out rather than rebuilt, so SwiftUI's appear and
+/// disappear aren't a reliable signal. Watches the hosting window's
+/// occlusion and key state (a resign is re-checked a moment later, once the
+/// panel has ordered out), and hands the model a probe it can re-check.
+private struct MenuVisibilityReporter: NSViewRepresentable {
+    let onChange: (Bool, @escaping () -> Bool) -> Void
+
+    func makeNSView(context: Context) -> ReporterView {
+        let view = ReporterView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ReporterView, context: Context) {
+        nsView.onChange = onChange
+    }
+
+    final class ReporterView: NSView {
+        var onChange: ((Bool, @escaping () -> Bool) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            for o in observers { NotificationCenter.default.removeObserver(o) }
+            observers = []
+            if let window {
+                let names: [Notification.Name] = [
+                    NSWindow.didChangeOcclusionStateNotification,
+                    NSWindow.didBecomeKeyNotification,
+                    NSWindow.didResignKeyNotification,
+                    NSWindow.willCloseNotification,
+                ]
+                for name in names {
+                    observers.append(NotificationCenter.default.addObserver(
+                        forName: name, object: window, queue: .main
+                    ) { [weak self] note in
+                        let closing = note.name == NSWindow.willCloseNotification
+                        let resigned = note.name == NSWindow.didResignKeyNotification
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            self.report(closing: closing)
+                            if resigned {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                                    MainActor.assumeIsolated { self?.report(closing: false) }
+                                }
+                            }
+                        }
+                    })
+                }
+            }
+            report(closing: false)
+        }
+
+        private func report(closing: Bool) {
+            let probe: () -> Bool = { [weak self] in
+                MainActor.assumeIsolated { self?.windowVisible ?? false }
+            }
+            let visible = !closing && windowVisible
+            // Not inside AppKit's/SwiftUI's own pass: the model mutates observed state.
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onChange?(visible, probe) }
+            }
+        }
+
+        private var windowVisible: Bool {
+            guard let window else { return false }
+            return window.isVisible && window.occlusionState.contains(.visible)
+        }
+        // Observers go when the view leaves its window (viewDidMoveToWindow);
+        // they hold self weakly, so one outliving the view is inert.
     }
 }
 

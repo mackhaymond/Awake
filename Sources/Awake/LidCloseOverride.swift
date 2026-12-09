@@ -48,7 +48,8 @@ final class LidCloseOverride {
     private let setDisabled: (Bool) -> Bool
     /// The watchdog and the persisted flag; off only for a fake kernel.
     private let guardsCrashes: Bool
-    /// Backstop: `engage()` while engaged re-asserts at most this often.
+    /// Backstop: `engage()` while engaged re-asserts about this often (once
+    /// 90% of it has passed, see engage).
     private let reassertInterval: TimeInterval
     /// Re-asserts after a trigger. powerd writes ~0.3 s after a display or
     /// power change and ~5 s after wake (kClamshellEvaluateDelay).
@@ -89,7 +90,10 @@ final class LidCloseOverride {
             watchdog = nil
         }
         if isEngaged {
-            if lastAsserted.map({ now.timeIntervalSince($0) >= reassertInterval }) ?? true {
+            // 10% slack: the caller's upkeep timer runs every `reassertInterval`
+            // too, and a fire landing a hair under it on the wall clock would
+            // skip a round and double the gap.
+            if lastAsserted.map({ now.timeIntervalSince($0) >= reassertInterval * 0.9 }) ?? true {
                 reassert(now: now)
             }
             return true

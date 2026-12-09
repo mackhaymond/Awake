@@ -235,6 +235,12 @@ struct AssertionRow: Identifiable, Sendable {
     var sessionID: Int32? = nil     // distinct holder within a group
     var note: String? = nil         // longer explanation, shown as a tooltip
     var sessionCount = 1            // distinct sessions a collapsed group row stands for
+    /// Every owning pid a collapsed group row stands for (nil: just ownerPID),
+    /// so an action on the row reaches all of its processes.
+    var memberPIDs: [Int32]? = nil
+
+    /// The processes behind this row: all members of a group, else the owner.
+    var pids: [Int32] { memberPIDs ?? [ownerPID] }
 
     /// Canonical (primary) identity key — the most stable token. Used for storing
     /// an override / seen entry and for de-duplicating rows in the UI.

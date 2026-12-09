@@ -163,8 +163,8 @@ build.sh                 builds + bundles + ad-hoc signs Awake.app
 Info.plist               reference plist (build.sh generates the authoritative one)
 Sources/Awake/
   AwakeApp.swift           @main entry (+ --dump/--selftest/--icons/--appicon/--help), MenuBarExtra + composed status icon + app delegate
-  AwakeModel.swift         coordinator: caffeination, hotkey, login item, refresh timer
-  AssertionReader.swift    reads assertions via IOKit (IOPMCopyAssertionsByProcess), pmset fallback
+  AwakeModel.swift         coordinator: caffeination, hotkey, login item, refresh scheduling (events, backstop, menu-open tick, hold deadline)
+  AssertionReader.swift    reads assertions via IOKit (IOPMCopyAssertionsByProcess), pmset fallback; powerd change notifications
   AssertionClassifier.swift buckets holders + derives friendly reasons
   ProcessAncestry.swift    caffeinate parent-chain walk (sysctl) + You/Apps attribution
   AgentCaffeinate.swift    named agent states (Claude Code keepalive, agent GUI display hold)

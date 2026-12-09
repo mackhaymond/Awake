@@ -304,6 +304,11 @@ enum AssertionClassifier {
             ? nil
             : members.compactMap(\.timeoutSecsLeft).max()
 
+        // The representative's pid alone would leave the other members out of
+        // anything done to the row (Stop Terminal Commands).
+        var seenPIDs = Set<Int32>()
+        row.memberPIDs = members.map(\.ownerPID).filter { seenPIDs.insert($0).inserted }
+
         let sessions = Set(members.compactMap(\.sessionID)).count
         row.sessionCount = max(1, sessions)
         if sessions > 1, let noun = representative.groupNoun {

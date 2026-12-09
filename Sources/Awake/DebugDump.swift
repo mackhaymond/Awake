@@ -114,7 +114,9 @@ enum DebugDump {
                            localizedReason: nil, timeoutSecsLeft: nil, timeoutAction: nil)
         }
         let input = [
-            assertion("a", .preventUserIdleSystemSleep, "holder A"),
+            // A bundle-id token in the name makes this an app (Apps bucket,
+            // shown with System hidden), so an override to System visibly moves it.
+            assertion("a", .preventUserIdleSystemSleep, "com.example.fakeholder: holder A"),
             assertion("b", .userIsActive, "display is on", proc: "powerd", pid: 99_991),
             // Same id twice, non-blocking first: rows() skips the first without
             // claiming the id, so the blocking second one is the row (named as
@@ -126,9 +128,21 @@ enum DebugDump {
         func shape(_ b: [Bucket: [AssertionRow]]) -> [String] {
             Bucket.allCases.flatMap { k in (b[k] ?? []).map { "\(k.rawValue)|\($0.id)|\($0.title)|\($0.rawName)" } }
         }
+        func row(_ id: String, in b: [Bucket: [AssertionRow]]) -> AssertionRow? {
+            b.values.joined().first { $0.id == id }
+        }
+        // The override is keyed the way Settings stores one: by the holder's
+        // own identity key, read off the no-override pass.
+        let plain = AssertionClassifier.rows(from: input, ownPID: 1, showSystem: false, overrides: [:])
+        guard let holderA = row("a", in: plain), holderA.bucket == .apps else {
+            print("classifier: holder A isn't a visible Apps row without overrides — FAIL")
+            return false
+        }
+        let override = [holderA.identityKey: Bucket.system]
+
         var rowsOK = true
         for showSystem in [false, true] {
-            for overrides in [[:], ["holder A": Bucket.system]] as [[String: Bucket]] {
+            for overrides in [[:], override] as [[String: Bucket]] {
                 let both = AssertionClassifier.rowsAndSeen(from: input, ownPID: 1, showSystem: showSystem,
                                                            overrides: overrides)
                 let rows = AssertionClassifier.rows(from: input, ownPID: 1, showSystem: showSystem,
@@ -136,6 +150,14 @@ enum DebugDump {
                 rowsOK = rowsOK && shape(both.rows) == shape(rows) && both.seen.count == 4
             }
         }
+        // The override really moves holder A: to System (still naturally Apps)
+        // when System is shown, and out of the list when it's hidden.
+        let hidden = AssertionClassifier.rows(from: input, ownPID: 1, showSystem: false, overrides: override)
+        let shown = AssertionClassifier.rows(from: input, ownPID: 1, showSystem: true, overrides: override)
+        let moved = row("a", in: shown).map { $0.bucket == .system && $0.naturalBucket == .apps } ?? false
+        let overrideOK = row("a", in: hidden) == nil && moved
+        rowsOK = rowsOK && overrideOK
+        if !overrideOK { print("classifier: override by key \"\(holderA.identityKey)\" didn't move holder A to System") }
         let argvOK = AppIdentityResolver.commandLine(fromArgv: ["caffeinate", "-i", "-t", "300"]) == "caffeinate -i -t 300"
             && AppIdentityResolver.commandLine(fromArgv: ["/usr/bin/caffeinate", "-d"]) == "caffeinate -d"
             && AppIdentityResolver.commandLine(fromArgv: []) == "caffeinate"
