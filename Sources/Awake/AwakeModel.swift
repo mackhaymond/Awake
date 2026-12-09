@@ -155,6 +155,9 @@ final class AwakeModel {
     private let lidOverride = LidCloseOverride()
     private var hotKey: GlobalHotKey?
     private var screenHotKey: GlobalHotKey?
+    /// The combos those two are registered with right now (nil: none).
+    private var hotKeyCombo: KeyComboStore?
+    private var screenHotKeyCombo: KeyComboStore?
     private var changeWatcher: AssertionChangeWatcher?
     private let ownPID = getpid()
     private var hasLaunched = false
@@ -417,7 +420,7 @@ final class AwakeModel {
             onAC: power.onAC,
             battery: power.batteryPercent,
             holders: holders,
-            youCount: holders == nil ? nil : ownCaffeinateRows.count,
+            youCount: holders == nil ? nil : ownCaffeinatePIDs.count,
             lidSleptAt: lidSleptAt
         )
         broadcastLidOK = lidOK
@@ -601,6 +604,11 @@ final class AwakeModel {
     // MARK: - Hotkey
 
     func installHotKey(from combo: KeyComboStore) {
+        // Already the live shortcut (Reset to Defaults, or the same combo
+        // recorded again): Carbon refuses a second registration of a combo
+        // this process holds, which used to flag a working shortcut as
+        // "unavailable".
+        if combo == hotKeyCombo { hotKeyUnavailable = false; return }
         // Register the NEW combo FIRST. Only tear down the old hotkey and swap if
         // the new registration succeeds, so a failed registration (combo already
         // claimed) leaves the previously-working shortcut intact instead of
@@ -615,15 +623,20 @@ final class AwakeModel {
         if let candidate {
             hotKey?.invalidate()
             hotKey = candidate
+            hotKeyCombo = combo
             hotKeyUnavailable = false
         } else {
-            // Keep the existing hotKey in place; just flag the failure.
             hotKeyUnavailable = true
+            // Keep showing (and saving, and broadcasting) the shortcut that
+            // still works, not the refused one, which would do nothing while
+            // the working one was shown nowhere.
+            if let live = hotKeyCombo, prefs.hotKey != live { prefs.hotKey = live }
         }
     }
 
     /// The display shortcut, installed the same way (new combo first).
     func installScreenHotKey(from combo: KeyComboStore) {
+        if combo == screenHotKeyCombo { screenHotKeyUnavailable = false; return }
         let candidate = combo == prefs.hotKey ? nil : GlobalHotKey(
             keyCode: combo.keyCode,
             carbonModifiers: combo.carbonModifiers
@@ -633,10 +646,26 @@ final class AwakeModel {
         if let candidate {
             screenHotKey?.invalidate()
             screenHotKey = candidate
+            screenHotKeyCombo = combo
             screenHotKeyUnavailable = false
         } else {
             screenHotKeyUnavailable = true
+            if let live = screenHotKeyCombo, prefs.screenHotKey != live {
+                prefs.screenHotKey = live
+            }
         }
+    }
+
+    /// Settings' Reset to Defaults. Both keys are freed first: after the two
+    /// shortcuts were swapped, each default is held by the OTHER key, so
+    /// registering them one at a time would fail both.
+    func resetHotKeys() {
+        hotKey?.invalidate(); hotKey = nil; hotKeyCombo = nil
+        screenHotKey?.invalidate(); screenHotKey = nil; screenHotKeyCombo = nil
+        prefs.hotKey = .default
+        prefs.screenHotKey = .screenDefault
+        installHotKey(from: .default)
+        installScreenHotKey(from: .screenDefault)
     }
 
     // MARK: - Reading
@@ -1012,13 +1041,17 @@ final class AwakeModel {
         return out
     }
 
+    /// Every process behind those rows, once each: a collapsed group row stands
+    /// for several. This, not the row count, is the "Stop N" number (menu and
+    /// broadcast), so N is what actually gets signalled.
+    var ownCaffeinatePIDs: [Int32] {
+        var seen = Set<Int32>()
+        return ownCaffeinateRows.flatMap(\.pids).filter { seen.insert($0).inserted }
+    }
+
     @discardableResult
     func killStrayCaffeinate() -> Int {
-        // Kill exactly the rows the menu counts (see ownCaffeinateRows) — every
-        // process behind each, since a collapsed group row stands for several.
-        var seen = Set<Int32>()
-        let pids = ownCaffeinateRows.flatMap(\.pids).filter { seen.insert($0).inserted }
-        let n = CaffeinationController.terminate(pids: pids)
+        let n = CaffeinationController.terminate(pids: ownCaffeinatePIDs)
         refresh()
         return n
     }

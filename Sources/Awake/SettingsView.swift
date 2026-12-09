@@ -136,10 +136,7 @@ struct SettingsView: View {
                 HStack {
                     Spacer()
                     Button("Reset to Defaults (⌃⌥⌘A, ⌃⌥⌘D)") {
-                        model.prefs.hotKey = .default
-                        model.prefs.screenHotKey = .screenDefault
-                        model.installHotKey(from: .default)
-                        model.installScreenHotKey(from: .screenDefault)
+                        model.resetHotKeys()
                     }
                     .buttonStyle(.borderless)
                 }
