@@ -10,13 +10,49 @@ final class AwakeModel {
 
     // MARK: - Observable state
 
-    var isActive: Bool = false
+    var isActive: Bool = false { didSet { syncLabel() } }
     var remaining: TimeInterval?            // nil = indefinite; drives countdown + icon
     /// The preset duration the current hold was started from (15m…8h or
     /// indefinite), so the menu can highlight which duration button is active.
     /// nil for custom / "until time" / extended holds and when idle.
     var activeDuration: TimerDuration?
-    var buckets: [Bucket: [AssertionRow]] = [:]
+    var buckets: [Bucket: [AssertionRow]] = [:] { didSet { syncLabel() } }
+
+    // MARK: - Menu-bar label inputs
+
+    /// What the menu-bar label draws, as stored values that change only when
+    /// the drawing would. `buckets` is replaced on every refresh (5 s idle,
+    /// 1 Hz holding) and its rows' countdowns differ every time, so a label
+    /// reading `iconHolders`/`iconState`/`appsSlotIcon` (all derived from
+    /// `buckets`) was re-rendered and re-sent to the menu bar (a ControlCenter
+    /// scene update) on every refresh even when the glyph was identical.
+    private(set) var labelHolders = IconHolders()
+    private(set) var labelState: IconState = .idle
+    private(set) var labelAppIconSource: AppIconSource?
+
+    struct AppIconSource: Equatable {
+        var bundleID: String?
+        var path: String?
+    }
+
+    /// Recompute the label inputs; assign only on change so Observation
+    /// doesn't invalidate the label for nothing.
+    private func syncLabel() {
+        let holders = iconHolders
+        if holders != labelHolders { labelHolders = holders }
+        let state = iconState
+        if state != labelState { labelState = state }
+        let source = leastTransientAppRow.map { AppIconSource(bundleID: $0.bundleID, path: $0.iconBundleID) }
+        if source != labelAppIconSource { labelAppIconSource = source }
+    }
+
+    /// `appsSlotIcon` for the menu-bar label, from the change-only inputs.
+    var labelAppsIcon: NSImage? {
+        let layout = prefs.iconLayout
+        guard layout.appIconMain || layout.appIconCorner || layout.focus == .otherAppsFirst,
+              let source = labelAppIconSource else { return nil }
+        return AppIdentityResolver.icon(forBundleID: source.bundleID, path: source.path)
+    }
 
     /// True when the last hotkey registration failed (combo already in use).
     var hotKeyUnavailable: Bool = false
@@ -596,7 +632,7 @@ final class AwakeModel {
     private var isRefreshing = false
 
     /// Refresh the bucket snapshot. The blocking I/O — the IOKit/pmset assertion
-    /// READ (which may spawn pmset) and the per-PID caffeinate `ps` lookups — runs
+    /// READ (which may spawn pmset) and the per-PID caffeinate argv reads — runs
     /// OFF the main actor in a detached Task so the run loop (menu/label) never
     /// stalls. Classification, cache seeding, persistence, and reconcile then run
     /// back on the MainActor, so Observation and the identity caches stay free of
@@ -606,8 +642,8 @@ final class AwakeModel {
         isRefreshing = true
 
         let source: AssertionSource = prefs.usePMSetFallback ? .pmset : .ioKit
-        // Snapshot the PIDs already resolved so the off-main pre-warm only spawns
-        // `ps` for genuinely new caffeinate PIDs.
+        // Snapshot the PIDs already resolved so the off-main pre-warm only
+        // reads argv for genuinely new caffeinate PIDs.
         let alreadyCached = AppIdentityResolver.cachedCaffeinatePIDs()
 
         Task.detached { [weak self] in
@@ -633,13 +669,15 @@ final class AwakeModel {
 
         // Invalidate stale caffeinate-command cache entries (PIDs get reused),
         // then seed the freshly-resolved command lines so classification's
-        // synchronous lookups hit the cache (no `ps` on the main actor).
+        // synchronous lookups hit the cache.
         AppIdentityResolver.pruneCaffeinateCache(
             livePIDs: Set(assertions.map(\.ownerPID))
         )
         AppIdentityResolver.seedCaffeinateCommands(resolvedCommands)
 
-        let newBuckets = AssertionClassifier.rows(
+        // One classification pass yields both the displayed buckets and the
+        // seen-holders batch.
+        let (newBuckets, seenBatch) = AssertionClassifier.rowsAndSeen(
             from: assertions,
             ownPID: ownPID,
             showSystem: prefs.showSystemAssertions,
@@ -652,11 +690,6 @@ final class AwakeModel {
         // effective bucket is System while "Show System" is off still has its
         // lastSeen bumped and isn't aged out of the registry while active.
         // Batched into a single persist instead of one UserDefaults write per tick.
-        let seenBatch = AssertionClassifier.seenBatch(
-            from: assertions,
-            ownPID: ownPID,
-            overrides: prefs.categoryOverrides
-        )
         prefs.recordSeen(batch: seenBatch)
 
         buckets = newBuckets

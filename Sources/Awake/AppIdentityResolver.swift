@@ -166,16 +166,15 @@ enum AppIdentityResolver {
     // MARK: - Low-level helpers
 
     /// The caffeinate process's command line (e.g. "caffeinate -i -t 300"),
-    /// fetched once per pid via `ps` and cached. Falls back to "caffeinate".
+    /// read once per pid from the kernel and cached. Falls back to "caffeinate".
     ///
     /// In the LIVE app the cache is pre-warmed OFF the main actor (see
     /// `resolveCaffeinateCommands` / `seedCaffeinateCommands`) before classification
-    /// runs, so this returns a cache hit and spawns nothing on the per-tick hot
-    /// path. A miss only happens off the hot path (e.g. the one-shot `--dump`),
-    /// where a synchronous `ps` spawn is acceptable to keep output faithful.
+    /// runs, so this returns a cache hit on the per-tick hot path. A miss only
+    /// happens off the hot path (e.g. the one-shot `--dump`).
     @MainActor static func caffeinateCommand(pid: Int32) -> String {
         if let cached = caffeinateCmdCache[pid] { return cached }
-        let command = runPS(forPID: pid)
+        let command = readCommand(forPID: pid)
         caffeinateCmdCache[pid] = command
         return command
     }
@@ -189,51 +188,39 @@ enum AppIdentityResolver {
         }
     }
 
-    /// PIDs already present in the cache (so the off-main pre-warm only spawns
-    /// `ps` for genuinely new caffeinate PIDs).
+    /// PIDs already present in the cache (so the off-main pre-warm only reads
+    /// genuinely new caffeinate PIDs).
     @MainActor static func cachedCaffeinatePIDs() -> Set<Int32> {
         Set(caffeinateCmdCache.keys)
     }
 
-    /// Resolve caffeinate command lines for the given PIDs by spawning `ps`.
+    /// Resolve caffeinate command lines for the given PIDs.
     /// `nonisolated` so it can run OFF the main actor (no shared mutable state is
     /// touched — the cache is seeded back on the MainActor by the caller).
     nonisolated static func resolveCaffeinateCommands(for pids: [Int32]) -> [Int32: String] {
         var out: [Int32: String] = [:]
         for pid in pids where pid > 0 {
-            out[pid] = runPS(forPID: pid)
+            out[pid] = readCommand(forPID: pid)
         }
         return out
     }
 
-    /// Spawn `ps` for one PID and extract its caffeinate command line. Pure /
-    /// `nonisolated`; safe to call off the main actor.
-    private nonisolated static func runPS(forPID pid: Int32) -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-o", "args=", "-p", "\(pid)"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        // stderr is unused; route it to /dev/null so an undrained Pipe can't
-        // deadlock the child on large stderr.
-        process.standardError = FileHandle.nullDevice
+    /// One PID's caffeinate command line, from its argv read straight from the
+    /// kernel (KERN_PROCARGS2): what `ps -o args=` printed, without forking a
+    /// `ps` per new caffeinate (each working Claude Code session spawns one
+    /// every ~5 minutes). Pure / `nonisolated`; safe off the main actor.
+    private nonisolated static func readCommand(forPID pid: Int32) -> String {
+        commandLine(fromArgv: ProcessAncestry.arguments(of: pid))
+    }
 
-        var command = "caffeinate"
-        if (try? process.run()) != nil {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            let raw = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !raw.isEmpty {
-                // `ps -o args=` may prefix a full path; show from "caffeinate" on.
-                if let r = raw.range(of: "caffeinate") {
-                    command = String(raw[r.lowerBound...])
-                } else {
-                    command = raw
-                }
-            }
-        }
-        return command
+    /// "caffeinate -i -t 300" from an argv; "caffeinate" when it's empty (the
+    /// process is gone or belongs to another user).
+    nonisolated static func commandLine(fromArgv argv: [String]) -> String {
+        let raw = argv.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "caffeinate" }
+        // argv[0] may be a full path; show from "caffeinate" on.
+        if let r = raw.range(of: "caffeinate") { return String(raw[r.lowerBound...]) }
+        return raw
     }
 
     static func executablePath(forPID pid: Int32) -> String? {

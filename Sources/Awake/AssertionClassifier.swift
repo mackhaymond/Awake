@@ -146,21 +146,87 @@ enum AssertionClassifier {
             // land in System) can be dropped up-front while "Show system" is off.
             // When overrides exist we must do the full pass so an override OUT of
             // System still surfaces such a holder (gated below on EFFECTIVE bucket).
-            if overrides.isEmpty && !a.type.blocksSystemSleep && !showSystem { continue }
+            if skipsUnclassified(a, showSystem: showSystem, overrides: overrides) { continue }
 
             guard !seenIDs.contains(a.id) else { continue }
             seenIDs.insert(a.id)
 
             let c = classify(a, ownPID: ownPID, overrides: overrides)
-
-            // The show-system gate tests the EFFECTIVE bucket: an override INTO
-            // System respects showSystem, and an override OUT OF System reveals a
-            // previously-hidden holder.
-            if c.row.bucket == .system && !showSystem { continue }
-
-            buckets[c.row.bucket, default: []].append(c.row)
+            if shows(c.row, showSystem: showSystem) {
+                buckets[c.row.bucket, default: []].append(c.row)
+            }
         }
+        return finish(buckets)
+    }
 
+    /// `rows(...)` plus the seen-holders batch, from ONE classification pass.
+    /// refresh() needs both every tick; computing them separately classified
+    /// every assertion twice, and classifying a `caffeinate` walks its whole
+    /// process ancestry (sysctl + proc_pidpath + bundle reads per ancestor).
+    ///
+    /// The seen batch covers the FULL classified set, BEFORE any show-system
+    /// gate: a holder whose EFFECTIVE bucket is System while "Show System" is
+    /// off is dropped from `rows`, so recording seen holders from the rows
+    /// would never bump its lastSeen, aging it out of the registry while it's
+    /// actively holding and orphaning its override.
+    /// (key, displayName, naturalBucket) per unique assertion id.
+    @MainActor
+    static func rowsAndSeen(from assertions: [PowerAssertion],
+                            ownPID: Int32,
+                            showSystem: Bool,
+                            overrides: [String: Bucket] = [:])
+        -> (rows: [Bucket: [AssertionRow]], seen: [SeenBatchItem]) {
+
+        var buckets: [Bucket: [AssertionRow]] = [:]
+        var seen: [SeenBatchItem] = []
+        // Separate de-dup sets so each output keeps exactly the semantics of
+        // its standalone function (rows() de-dups only what passes its fast path).
+        var seenIDs = Set<String>()
+        var rowIDs = Set<String>()
+
+        for a in assertions {
+            let firstForSeen = seenIDs.insert(a.id).inserted
+            let wantsRow = !skipsUnclassified(a, showSystem: showSystem, overrides: overrides)
+                && !rowIDs.contains(a.id)
+            guard firstForSeen || wantsRow else { continue }
+
+            let c = classify(a, ownPID: ownPID, overrides: overrides)
+            if firstForSeen { seen.append(seenItem(c)) }
+            if wantsRow {
+                rowIDs.insert(a.id)
+                if shows(c.row, showSystem: showSystem) {
+                    buckets[c.row.bucket, default: []].append(c.row)
+                }
+            }
+        }
+        return (finish(buckets), seen)
+    }
+
+    /// rows()'s fast path: with NO overrides, a non-blocking holder is never
+    /// shown while "Show system" is off.
+    private static func skipsUnclassified(_ a: PowerAssertion, showSystem: Bool,
+                                          overrides: [String: Bucket]) -> Bool {
+        overrides.isEmpty && !a.type.blocksSystemSleep && !showSystem
+    }
+
+    /// The show-system gate tests the EFFECTIVE bucket: an override INTO
+    /// System respects showSystem, and an override OUT OF System reveals a
+    /// previously-hidden holder.
+    private static func shows(_ row: AssertionRow, showSystem: Bool) -> Bool {
+        !(row.bucket == .system && !showSystem)
+    }
+
+    private static func seenItem(_ c: Classified) -> SeenBatchItem {
+        SeenBatchItem(key: c.key,
+                      displayName: c.row.title,
+                      naturalBucket: c.row.naturalBucket,
+                      bundleID: c.row.bundleID,
+                      iconPath: c.row.iconBundleID,
+                      tokens: c.row.identityKeys)
+    }
+
+    private static func finish(_ input: [Bucket: [AssertionRow]]) -> [Bucket: [AssertionRow]] {
+        var buckets = input
         // Collapse each bucket's grouped states into one row apiece, then sort:
         // timed rows first (shortest remaining), then by title.
         for key in buckets.keys {
@@ -246,36 +312,6 @@ enum AssertionClassifier {
                 : representative.reason + " · \(sessions) \(noun)s"
         }
         return row
-    }
-
-    /// The seen-holders batch for the FULL classified set, computed BEFORE any
-    /// show-system gate. refresh() must record seen holders from this —
-    /// not from the displayed `rows` buckets — because a holder whose EFFECTIVE
-    /// bucket is System while "Show System" is off is dropped from `rows` and so
-    /// would never have its lastSeen bumped, aging it out of the registry while
-    /// it's actively holding and orphaning its override. Recording here keeps such
-    /// holders fresh so their override stays revertable in the Categories UI.
-    /// (key, displayName, naturalBucket) per unique assertion id.
-    @MainActor
-    static func seenBatch(from assertions: [PowerAssertion],
-                          ownPID: Int32,
-                          overrides: [String: Bucket] = [:])
-        -> [SeenBatchItem] {
-
-        var seenIDs = Set<String>()
-        var out: [SeenBatchItem] = []
-        for a in assertions {
-            guard !seenIDs.contains(a.id) else { continue }
-            seenIDs.insert(a.id)
-            let c = classify(a, ownPID: ownPID, overrides: overrides)
-            out.append(SeenBatchItem(key: c.key,
-                                     displayName: c.row.title,
-                                     naturalBucket: c.row.naturalBucket,
-                                     bundleID: c.row.bundleID,
-                                     iconPath: c.row.iconBundleID,
-                                     tokens: c.row.identityKeys))
-        }
-        return out
     }
 
     // MARK: - Bucketing

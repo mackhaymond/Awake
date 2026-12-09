@@ -114,7 +114,9 @@ struct AwakeApp: App {
             MenuContentView(model: model)
                 .onAppear { model.onLaunch() }   // idempotent fallback
         } label: {
-            labelImage(state: model.iconState, holders: model.iconHolders)
+            // The change-only label inputs, not the bucket-derived ones: those
+            // invalidate the label on every refresh (see AwakeModel.syncLabel).
+            labelImage(state: model.labelState, holders: model.labelHolders)
         }
         .menuBarExtraStyle(.window)
 
@@ -132,7 +134,7 @@ struct AwakeApp: App {
         Image(nsImage: StatusIconRenderer.image(holders: holders,
                                                 palette: model.prefs.iconPalette,
                                                 layout: model.prefs.iconLayout,
-                                                appsIcon: model.appsSlotIcon))
+                                                appsIcon: model.labelAppsIcon))
             .accessibilityLabel(Self.accessibilityLabel(for: state))
     }
 

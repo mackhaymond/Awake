@@ -92,10 +92,55 @@ enum DebugDump {
 
         let reassertOK = lidReassertSelfTest()
         let broadcastOK = broadcastSelfTest()
+        let classifierOK = classifierSelfTest()
 
         let passed = ok && holdsLidClosed && selfRows.count == 1 && after == 0 && migrationOK && lidOK
-            && reassertOK && broadcastOK
+            && reassertOK && broadcastOK && classifierOK
         print("\nSELF-TEST: \(passed ? "PASS ✅" : "FAIL ❌")")
+    }
+
+    /// Pure checks, no system state: refresh()'s single classification pass
+    /// (`rowsAndSeen`) must show exactly what `rows` shows and record one seen
+    /// holder per unique assertion id; and the kernel-argv command line must
+    /// read like `ps -o args=` did.
+    @MainActor
+    static func classifierSelfTest() -> Bool {
+        // PIDs no process has, so identity resolution takes the plain fallback.
+        func assertion(_ id: String, _ type: AssertionType, _ name: String,
+                       proc: String = "fakeholder", pid: Int32 = 99_990) -> PowerAssertion {
+            PowerAssertion(id: id, ownerPID: pid, ownerProcName: proc, createdForPID: nil,
+                           isRunningboardd: false, bundlePath: nil, type: type,
+                           rawType: type.rawValue, rawName: name, details: nil,
+                           localizedReason: nil, timeoutSecsLeft: nil, timeoutAction: nil)
+        }
+        let input = [
+            assertion("a", .preventUserIdleSystemSleep, "holder A"),
+            assertion("b", .userIsActive, "display is on", proc: "powerd", pid: 99_991),
+            // Same id twice, non-blocking first: rows() skips the first without
+            // claiming the id, so the blocking second one is the row (named as
+            // ours so it lands in This App and shows even with System hidden).
+            assertion("c", .userIsActive, "dup first", pid: 99_992),
+            assertion("c", .preventSystemSleep, "\(CaffeinationController.namePrefix): dup second", pid: 99_992),
+            assertion("d", .preventUserIdleSystemSleep, "\(CaffeinationController.namePrefix): test", pid: 99_993),
+        ]
+        func shape(_ b: [Bucket: [AssertionRow]]) -> [String] {
+            Bucket.allCases.flatMap { k in (b[k] ?? []).map { "\(k.rawValue)|\($0.id)|\($0.title)|\($0.rawName)" } }
+        }
+        var rowsOK = true
+        for showSystem in [false, true] {
+            for overrides in [[:], ["holder A": Bucket.system]] as [[String: Bucket]] {
+                let both = AssertionClassifier.rowsAndSeen(from: input, ownPID: 1, showSystem: showSystem,
+                                                           overrides: overrides)
+                let rows = AssertionClassifier.rows(from: input, ownPID: 1, showSystem: showSystem,
+                                                    overrides: overrides)
+                rowsOK = rowsOK && shape(both.rows) == shape(rows) && both.seen.count == 4
+            }
+        }
+        let argvOK = AppIdentityResolver.commandLine(fromArgv: ["caffeinate", "-i", "-t", "300"]) == "caffeinate -i -t 300"
+            && AppIdentityResolver.commandLine(fromArgv: ["/usr/bin/caffeinate", "-d"]) == "caffeinate -d"
+            && AppIdentityResolver.commandLine(fromArgv: []) == "caffeinate"
+        print("classifier: one-pass rows=\(rowsOK ? "OK" : "FAIL") argv=\(argvOK ? "OK" : "FAIL")")
+        return rowsOK && argvOK
     }
 
     /// powerd clears the clamshell bit behind our back (2026-10-13: a display
