@@ -166,8 +166,14 @@ Sources/Awake/
   AwakeModel.swift         coordinator: caffeination, hotkey, login item, refresh timer
   AssertionReader.swift    reads assertions via IOKit (IOPMCopyAssertionsByProcess), pmset fallback
   AssertionClassifier.swift buckets holders + derives friendly reasons
+  ProcessAncestry.swift    caffeinate parent-chain walk (sysctl) + You/Apps attribution
+  AgentCaffeinate.swift    named agent states (Claude Code keepalive, agent GUI display hold)
   AppIdentityResolver.swift PID/bundle → friendly app name + icon
   CaffeinationController.swift native IOPMAssertion create/release + kill-stray-caffeinate
+  LidCloseOverride.swift   lid-closed override (clamshell sleep switch) + crash watchdog
+  StateBroadcast.swift     distributed-notification state / query / command contract
+  StatusIconRenderer.swift composes the menu-bar glyph
+  IconStyle.swift          icon holder / layout types
   HotKey.swift             Carbon global hotkey wrapper
   LoginItem.swift          SMAppService launch-at-login
   AppPreferences.swift     UserDefaults-backed settings
