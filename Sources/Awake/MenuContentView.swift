@@ -336,7 +336,7 @@ struct MenuContentView: View {
         // bucket == You), regardless of any manual category override. So the
         // displayed "Stop N" equals what gets killed and a caffeinate
         // overridden out of You is still counted + killable.
-        let youCount = model.ownCaffeinateRows.count
+        let youCount = model.ownCaffeinatePIDs.count
         let hasYou = youCount > 0
         let label = "Stop \(youCount) Command\(youCount == 1 ? "" : "s")"
         // Inline confirmation rather than .confirmationDialog: a sheet/dialog

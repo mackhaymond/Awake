@@ -111,16 +111,15 @@ final class CaffeinationController {
     // MARK: - Terminate caffeinate processes
 
     /// SIGTERM the given caffeinate PIDs. The caller (AwakeModel.killStray-
-    /// Caffeinate via ownCaffeinateRows) passes the PIDs of the user's OWN
+    /// Caffeinate) passes ownCaffeinatePIDs: every process behind the user's OWN
     /// caffeinate holds — rows where isCaffeinate && naturalBucket == .you,
-    /// regardless of any manual category override — which is the SAME predicate
-    /// the menu uses for its "Stop N" count and enablement. So the count shown and
-    /// what actually gets signalled are always identical. Returns the number
-    /// signalled.
+    /// regardless of any manual category override — the same list whose count
+    /// the menu shows as "Stop N". Returns the number signalled.
     @discardableResult
     static func terminate(pids: [pid_t]) -> Int {
         var killed = 0
-        // The PIDs come from the last refresh (up to 5 s old). A caffeinate that
+        // The PIDs come from the last refresh, which with the menu closed can
+        // be a minute old (the backstop read). A caffeinate that
         // has exited since leaves its PID free for reuse, so confirm it's still
         // a caffeinate before signalling it.
         for pid in pids where pid > 0 && ProcessAncestry.info(pid: pid)?.comm == "caffeinate" {
